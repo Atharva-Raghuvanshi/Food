@@ -1,0 +1,119 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: /users/{userId}
+    // Document ID: userId
+    // Fields:
+    //   - name: string (required)
+    //   - age: number (required)
+    //   - gender: string (required)
+    //   - activity: string (required)
+    //   - height: number (required)
+    //   - weight: number (required)
+    //   - tdee: number (required)
+    //
+    // Collection: /users/{userId}/logs/{logId}
+    // Document ID: logId
+    // Fields:
+    //   - id: string (required)
+    //   - timestamp: number (required)
+    //   - name: string (required)
+    //   - kcal: number (required)
+    //   - protein: number (required)
+    //   - carbs: number (required)
+    //   - fat: number (required)
+    //   - quantity: number (required)
+    //
+    // Collection: /users/{userId}/waterLogs/{waterLogId}
+    // Document ID: waterLogId
+    // Fields:
+    //   - id: string (required)
+    //   - timestamp: number (required)
+    //   - amount: number (required)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+    function isValidUser(data) {
+      return hasRequiredFields(data, ['name', 'age', 'gender', 'activity', 'height', 'weight', 'tdee']) &&
+             hasOnlyAllowedFields(data, ['name', 'age', 'gender', 'activity', 'height', 'weight', 'tdee']) &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             data.age is number && data.age > 0 && data.age < 150 &&
+             data.gender in ['male', 'female', 'other'] &&
+             data.activity in ['sedentary', 'lightly_active', 'moderately_active', 'very_active', 'extra_active'] &&
+             data.height is number && data.height > 0 && data.height < 300 &&
+             data.weight is number && data.weight > 0 && data.weight < 1000 &&
+             data.tdee is number && data.tdee > 0;
+    }
+
+    function isValidLog(data) {
+      return hasRequiredFields(data, ['id', 'timestamp', 'name', 'kcal', 'protein', 'carbs', 'fat', 'quantity']) &&
+             hasOnlyAllowedFields(data, ['id', 'timestamp', 'name', 'kcal', 'protein', 'carbs', 'fat', 'quantity']) &&
+             data.id is string &&
+             data.timestamp is number &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 200 &&
+             data.kcal is number && data.kcal >= 0 &&
+             data.protein is number && data.protein >= 0 &&
+             data.carbs is number && data.carbs >= 0 &&
+             data.fat is number && data.fat >= 0 &&
+             data.quantity is number && data.quantity > 0;
+    }
+
+    function isValidWaterLog(data) {
+      return hasRequiredFields(data, ['id', 'timestamp', 'amount']) &&
+             hasOnlyAllowedFields(data, ['id', 'timestamp', 'amount']) &&
+             data.id is string &&
+             data.timestamp is number &&
+             data.amount is number && data.amount > 0;
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUser(request.resource.data);
+      allow update: if isOwner(userId) && isValidUser(request.resource.data);
+      allow delete: if isOwner(userId);
+
+      match /logs/{logId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidLog(request.resource.data);
+        allow update: if isOwner(userId) && isValidLog(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      match /waterLogs/{waterLogId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidWaterLog(request.resource.data);
+        allow update: if isOwner(userId) && isValidWaterLog(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+    }
+  }
+}

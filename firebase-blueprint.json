@@ -1,0 +1,60 @@
+{
+  "entities": {
+    "UserData": {
+      "title": "User Data",
+      "description": "Stores user profile and TDEE information.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "User's name" },
+        "age": { "type": "number", "description": "User's age" },
+        "gender": { "type": "string", "description": "User's gender" },
+        "activity": { "type": "string", "description": "User's activity level" },
+        "height": { "type": "number", "description": "User's height in cm" },
+        "weight": { "type": "number", "description": "User's weight in kg" },
+        "tdee": { "type": "number", "description": "User's calculated TDEE" }
+      },
+      "required": ["name", "age", "gender", "activity", "height", "weight", "tdee"]
+    },
+    "LogEntry": {
+      "title": "Log Entry",
+      "description": "A single food log entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique ID" },
+        "timestamp": { "type": "number", "description": "Unix timestamp" },
+        "name": { "type": "string", "description": "Food name" },
+        "kcal": { "type": "number", "description": "Calories" },
+        "protein": { "type": "number", "description": "Protein in grams" },
+        "carbs": { "type": "number", "description": "Carbs in grams" },
+        "fat": { "type": "number", "description": "Fat in grams" },
+        "quantity": { "type": "number", "description": "Quantity consumed" }
+      },
+      "required": ["id", "timestamp", "name", "kcal", "protein", "carbs", "fat", "quantity"]
+    },
+    "WaterLog": {
+      "title": "Water Log",
+      "description": "A single water intake log entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique ID" },
+        "timestamp": { "type": "number", "description": "Unix timestamp" },
+        "amount": { "type": "number", "description": "Amount in ml" }
+      },
+      "required": ["id", "timestamp", "amount"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserData",
+      "description": "User profile document."
+    },
+    "/users/{userId}/logs/{logId}": {
+      "schema": "LogEntry",
+      "description": "Collection of food logs for a user."
+    },
+    "/users/{userId}/waterLogs/{waterLogId}": {
+      "schema": "WaterLog",
+      "description": "Collection of water logs for a user."
+    }
+  }
+}
