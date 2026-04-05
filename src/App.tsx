@@ -477,9 +477,11 @@ export default function App() {
         When a user mentions drinking water, use the 'log_water' tool.
         Be encouraging and provide brief insights about their choices (e.g., 'Great source of protein!'). 
         Reference this food library for accurate data when possible: ${JSON.stringify(FOOD_LIBRARY)}.
-        If an item is not in the library, estimate its values accurately.
+        If an item is not in the library, you MUST use the 'googleSearch' tool to find accurate nutritional information (calories, protein, carbs, fat) for that specific food item. 
+        Once you have the data from the search, call 'log_food' with the retrieved values.
         Always respond in a friendly, professional tone.`,
-        tools: [{ functionDeclarations: [logFoodTool, logWaterTool] }]
+        tools: [{ googleSearch: {} }, { functionDeclarations: [logFoodTool, logWaterTool] }],
+        toolConfig: { includeServerSideToolInvocations: true }
       }
     });
   }, [ai]);
