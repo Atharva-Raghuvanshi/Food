@@ -24,7 +24,8 @@ import {
   Save,
   Droplets,
   LogOut,
-  LogIn
+  LogIn,
+  Clock
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -83,6 +84,12 @@ interface UserData {
   weight: number;
   activityLevel: 'sedentary' | 'light' | 'moderate' | 'active' | 'extra';
   tdee: number;
+  points: number;
+  level: number;
+  streak: number;
+  lastLogDate: string | null;
+  isFasting: boolean;
+  fastingStart: number | null;
 }
 
 const DEFAULT_USER: UserData = {
@@ -92,7 +99,13 @@ const DEFAULT_USER: UserData = {
   height: 170,
   weight: 70,
   activityLevel: 'sedentary',
-  tdee: 2000
+  tdee: 2000,
+  points: 0,
+  level: 1,
+  streak: 0,
+  lastLogDate: null,
+  isFasting: false,
+  fastingStart: null
 };
 
 interface FoodItem {
@@ -118,6 +131,13 @@ interface WaterLog {
   id: string;
   timestamp: number;
   amount: number; // in ml
+}
+
+interface FastingLog {
+  id: string;
+  startTime: number;
+  endTime: number;
+  duration: number; // in minutes
 }
 
 interface Message {
@@ -280,17 +300,130 @@ export default function App() {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [isAuthReady, setIsAuthReady] = useState(false);
   const [inputValue, setInputValue] = useState('');
-  const [view, setView] = useState<'chat' | 'dashboard' | 'settings'>('chat');
+  const [view, setView] = useState<'chat' | 'dashboard' | 'settings' | 'fasting'>('chat');
   const [isProcessing, setIsProcessing] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [isSearching, setIsSearching] = useState(false);
   const [selectedItems, setSelectedItems] = useState<Record<string, { item: FoodItem, quantity: number }>>({});
   const [suggestionIndex, setSuggestionIndex] = useState(-1);
+  const [fastingLogs, setFastingLogs] = useState<FastingLog[]>([]);
+  const [fastingTime, setFastingTime] = useState<number>(0);
+  const [confirmModal, setConfirmModal] = useState<{
+    show: boolean;
+    title: string;
+    message: string;
+    onConfirm: () => void;
+    type: 'danger' | 'warning';
+  }>({
+    show: false,
+    title: '',
+    message: '',
+    onConfirm: () => {},
+    type: 'warning'
+  });
   
   const chatEndRef = useRef<HTMLDivElement>(null);
   const chatSessionRef = useRef<any>(null);
 
-  // Initialize Gemini
+  // --- Gamification & Fasting Logic ---
+
+  const awardPoints = (amount: number, reason: string) => {
+    const newPoints = user.points + amount;
+    const newLevel = Math.floor(newPoints / 1000) + 1;
+    
+    if (newLevel > user.level) {
+      addMessage(`🎉 LEVEL UP! You reached Level ${newLevel}! Keep it up!`, 'bot');
+    }
+    
+    updateUserData({ ...user, points: newPoints, level: newLevel });
+    addMessage(`+${amount} points for ${reason}!`, 'bot');
+  };
+
+  const checkStreak = (userData: UserData) => {
+    const today = new Date().toISOString().split('T')[0];
+    const lastLog = userData.lastLogDate;
+    
+    if (!lastLog) {
+      return { ...userData, streak: 1, lastLogDate: today };
+    }
+
+    const lastDate = new Date(lastLog);
+    const todayDate = new Date(today);
+    const diffTime = Math.abs(todayDate.getTime() - lastDate.getTime());
+    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+
+    if (diffDays === 1) {
+      // Consecutive day
+      const newStreak = userData.streak + 1;
+      if (newStreak % 7 === 0) {
+        addMessage(`🔥 7-DAY STREAK! You're on fire!`, 'bot');
+      }
+      return { ...userData, streak: newStreak, lastLogDate: today };
+    } else if (diffDays > 1) {
+      // Streak broken
+      addMessage(`💔 Streak broken. Let's start a new one today!`, 'bot');
+      return { ...userData, streak: 1, lastLogDate: today };
+    }
+    
+    return userData;
+  };
+
+  const startFast = () => {
+    const startTime = Date.now();
+    updateUserData({ ...user, isFasting: true, fastingStart: startTime });
+    addMessage("Fasting started! Stay hydrated. 💧", 'bot');
+  };
+
+  const endFast = async () => {
+    if (!user.fastingStart) return;
+    
+    const endTime = Date.now();
+    const durationMs = endTime - user.fastingStart;
+    const durationMin = Math.floor(durationMs / (1000 * 60));
+    const durationHrs = (durationMin / 60).toFixed(1);
+
+    const log: FastingLog = {
+      id: Math.random().toString(36).substr(2, 9),
+      startTime: user.fastingStart,
+      endTime,
+      duration: durationMin
+    };
+
+    if (firebaseUser) {
+      const logDocRef = doc(db, 'users', firebaseUser.uid, 'fastingLogs', log.id);
+      await setDoc(logDocRef, log).catch(e => handleFirestoreError(e, OperationType.WRITE, `users/${firebaseUser.uid}/fastingLogs/${log.id}`));
+    } else {
+      const newFastingLogs = [log, ...fastingLogs];
+      setFastingLogs(newFastingLogs);
+      localStorage.setItem('indiFuel_fasting_logs', JSON.stringify(newFastingLogs));
+    }
+
+    // Award points based on duration (10 points per hour)
+    const pointsAwarded = Math.floor(durationMin / 60) * 10;
+    awardPoints(pointsAwarded, `completing a ${durationHrs}h fast`);
+
+    updateUserData({ ...user, isFasting: false, fastingStart: null });
+    addMessage(`Fast ended! You fasted for ${durationHrs} hours. Great job!`, 'bot');
+  };
+
+  useEffect(() => {
+    let interval: NodeJS.Timeout;
+    if (user.isFasting && user.fastingStart) {
+      interval = setInterval(() => {
+        setFastingTime(Math.floor((Date.now() - (user.fastingStart || 0)) / 1000));
+      }, 1000);
+    } else {
+      setFastingTime(0);
+    }
+    return () => clearInterval(interval);
+  }, [user.isFasting, user.fastingStart]);
+
+  const formatFastingTime = (seconds: number) => {
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    const s = seconds % 60;
+    return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  };
   const ai = React.useMemo(() => new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY! }), []);
 
   // Initialize Chat Session
@@ -368,9 +501,20 @@ export default function App() {
       const savedLogs = localStorage.getItem('indiFuel_logs');
       const savedWaterLogs = localStorage.getItem('indiFuel_water_logs');
       
-      if (savedUser) setUser(JSON.parse(savedUser));
+      if (savedUser) {
+        const userData = JSON.parse(savedUser) as UserData;
+        const updatedUser = checkStreak(userData);
+        if (updatedUser.streak !== userData.streak) {
+          setUser(updatedUser);
+          localStorage.setItem('indiFuel_user', JSON.stringify(updatedUser));
+        } else {
+          setUser(userData);
+        }
+      }
       if (savedLogs) setLogs(JSON.parse(savedLogs));
       if (savedWaterLogs) setWaterLogs(JSON.parse(savedWaterLogs));
+      const savedFasting = localStorage.getItem('indiFuel_fasting_logs');
+      if (savedFasting) setFastingLogs(JSON.parse(savedFasting));
       return;
     }
 
@@ -392,7 +536,13 @@ export default function App() {
     const userDocRef = doc(db, 'users', userId);
     const unsubscribeUser = onSnapshot(userDocRef, (docSnap) => {
       if (docSnap.exists()) {
-        setUser(docSnap.data() as UserData);
+        const userData = docSnap.data() as UserData;
+        const updatedUser = checkStreak(userData);
+        if (updatedUser.streak !== userData.streak) {
+          updateUserData(updatedUser);
+        } else {
+          setUser(updatedUser);
+        }
         setShowSetup(false);
       } else {
         // Check if we have localStorage data to migrate
@@ -450,10 +600,19 @@ export default function App() {
       }
     }, (error) => handleFirestoreError(error, OperationType.GET, `users/${userId}/waterLogs`));
 
+    // Fasting Logs
+    const fastingColRef = collection(db, 'users', userId, 'fastingLogs');
+    const qFasting = query(fastingColRef, orderBy('startTime', 'desc'));
+    const unsubscribeFasting = onSnapshot(qFasting, (snapshot) => {
+      const newFasting = snapshot.docs.map(doc => doc.data() as FastingLog);
+      setFastingLogs(newFasting);
+    }, (error) => handleFirestoreError(error, OperationType.GET, `users/${userId}/fastingLogs`));
+
     return () => {
       unsubscribeUser();
       unsubscribeLogs();
       unsubscribeWater();
+      unsubscribeFasting();
     };
   }, [isAuthReady, firebaseUser]);
 
@@ -469,24 +628,35 @@ export default function App() {
   };
 
   const addLogToDb = async (log: LogEntry) => {
+    awardPoints(10, "logging food");
+    const updatedUser = checkStreak(user);
+    if (updatedUser.streak !== user.streak || updatedUser.lastLogDate !== user.lastLogDate) {
+      updateUserData(updatedUser);
+    }
+    
     if (firebaseUser) {
       const logDocRef = doc(db, 'users', firebaseUser.uid, 'logs', log.id);
       await setDoc(logDocRef, log).catch(e => handleFirestoreError(e, OperationType.WRITE, `users/${firebaseUser.uid}/logs/${log.id}`));
     } else {
-      const newLogs = [...logs, log];
-      setLogs(newLogs);
-      localStorage.setItem('indiFuel_logs', JSON.stringify(newLogs));
+      setLogs(prev => {
+        const newLogs = [log, ...prev];
+        localStorage.setItem('indiFuel_logs', JSON.stringify(newLogs));
+        return newLogs;
+      });
     }
   };
 
   const addWaterToDb = async (log: WaterLog) => {
+    awardPoints(5, "drinking water");
     if (firebaseUser) {
       const logDocRef = doc(db, 'users', firebaseUser.uid, 'waterLogs', log.id);
       await setDoc(logDocRef, log).catch(e => handleFirestoreError(e, OperationType.WRITE, `users/${firebaseUser.uid}/waterLogs/${log.id}`));
     } else {
-      const newWater = [...waterLogs, log];
-      setWaterLogs(newWater);
-      localStorage.setItem('indiFuel_water_logs', JSON.stringify(newWater));
+      setWaterLogs(prev => {
+        const newWater = [log, ...prev];
+        localStorage.setItem('indiFuel_water_logs', JSON.stringify(newWater));
+        return newWater;
+      });
     }
   };
 
@@ -617,20 +787,44 @@ export default function App() {
     }
   };
 
-  const updateLogsState = (items: { name: string; quantity: number; item: FoodItem }[]) => {
-    items.forEach(p => {
-      const log: LogEntry = {
-        id: Math.random().toString(36).substr(2, 9),
-        timestamp: Date.now(),
-        name: p.name,
-        kcal: p.item.kcal * p.quantity,
-        protein: p.item.protein * p.quantity,
-        carbs: p.item.carbs * p.quantity,
-        fat: p.item.fat * p.quantity,
-        quantity: p.quantity
-      };
-      addLogToDb(log);
-    });
+  const updateLogsState = async (items: { name: string; quantity: number; item: FoodItem }[]) => {
+    if (firebaseUser) {
+      const batch = writeBatch(db);
+      const logsColRef = collection(db, 'users', firebaseUser.uid, 'logs');
+      
+      items.forEach(p => {
+        const id = Math.random().toString(36).substr(2, 9);
+        const log: LogEntry = {
+          id,
+          timestamp: Date.now(),
+          name: p.name,
+          kcal: p.item.kcal * p.quantity,
+          protein: p.item.protein * p.quantity,
+          carbs: p.item.carbs * p.quantity,
+          fat: p.item.fat * p.quantity,
+          quantity: p.quantity
+        };
+        batch.set(doc(logsColRef, id), log);
+      });
+      
+      await batch.commit().catch(e => handleFirestoreError(e, OperationType.WRITE, `users/${firebaseUser.uid}/logs`));
+    } else {
+      setLogs(prev => {
+        const newEntries = items.map(p => ({
+          id: Math.random().toString(36).substr(2, 9),
+          timestamp: Date.now(),
+          name: p.name,
+          kcal: p.item.kcal * p.quantity,
+          protein: p.item.protein * p.quantity,
+          carbs: p.item.carbs * p.quantity,
+          fat: p.item.fat * p.quantity,
+          quantity: p.quantity
+        }));
+        const newLogs = [...newEntries, ...prev];
+        localStorage.setItem('indiFuel_logs', JSON.stringify(newLogs));
+        return newLogs;
+      });
+    }
   };
 
   const logItems = (items: { name: string; quantity: number; item: FoodItem }[]) => {
@@ -678,8 +872,6 @@ export default function App() {
   };
 
   const resetDay = async () => {
-    if (!window.confirm("Are you sure you want to clear today's logs?")) return;
-
     const today = new Date().setHours(0, 0, 0, 0);
     const todayLogs = logs.filter(log => new Date(log.timestamp).setHours(0, 0, 0, 0) === today);
     const todayWater = waterLogs.filter(log => new Date(log.timestamp).setHours(0, 0, 0, 0) === today);
@@ -694,10 +886,12 @@ export default function App() {
       });
       await batch.commit().catch(e => handleFirestoreError(e, OperationType.DELETE, `users/${firebaseUser.uid}`));
     } else {
-      setLogs(prev => prev.filter(log => new Date(log.timestamp).setHours(0, 0, 0, 0) !== today));
-      setWaterLogs(prev => prev.filter(log => new Date(log.timestamp).setHours(0, 0, 0, 0) !== today));
-      localStorage.setItem('indiFuel_logs', JSON.stringify(logs.filter(log => new Date(log.timestamp).setHours(0, 0, 0, 0) !== today)));
-      localStorage.setItem('indiFuel_water_logs', JSON.stringify(waterLogs.filter(log => new Date(log.timestamp).setHours(0, 0, 0, 0) !== today)));
+      const newLogs = logs.filter(log => new Date(log.timestamp).setHours(0, 0, 0, 0) !== today);
+      const newWater = waterLogs.filter(log => new Date(log.timestamp).setHours(0, 0, 0, 0) !== today);
+      setLogs(newLogs);
+      setWaterLogs(newWater);
+      localStorage.setItem('indiFuel_logs', JSON.stringify(newLogs));
+      localStorage.setItem('indiFuel_water_logs', JSON.stringify(newWater));
     }
 
     addMessage("Today's logs have been cleared.", 'bot');
@@ -705,23 +899,19 @@ export default function App() {
   };
 
   const clearDatabase = async () => {
-    if (window.confirm("Are you sure you want to clear all data? This cannot be undone.")) {
-      if (firebaseUser) {
-        // We can't easily delete collections from client, but we can delete the user doc
-        // and tell the user to contact support or just clear the current logs we have
-        const batch = writeBatch(db);
-        logs.forEach(log => {
-          batch.delete(doc(db, 'users', firebaseUser.uid, 'logs', log.id));
-        });
-        waterLogs.forEach(log => {
-          batch.delete(doc(db, 'users', firebaseUser.uid, 'waterLogs', log.id));
-        });
-        batch.delete(doc(db, 'users', firebaseUser.uid));
-        await batch.commit().catch(e => handleFirestoreError(e, OperationType.DELETE, `users/${firebaseUser.uid}`));
-      }
-      localStorage.clear();
-      window.location.reload();
+    if (firebaseUser) {
+      const batch = writeBatch(db);
+      logs.forEach(log => {
+        batch.delete(doc(db, 'users', firebaseUser.uid, 'logs', log.id));
+      });
+      waterLogs.forEach(log => {
+        batch.delete(doc(db, 'users', firebaseUser.uid, 'waterLogs', log.id));
+      });
+      batch.delete(doc(db, 'users', firebaseUser.uid));
+      await batch.commit().catch(e => handleFirestoreError(e, OperationType.DELETE, `users/${firebaseUser.uid}`));
     }
+    localStorage.clear();
+    window.location.reload();
   };
 
   const syncHistoryToFile = async () => {
@@ -1017,20 +1207,7 @@ export default function App() {
     }));
     
     if (itemsToLog.length > 0) {
-      itemsToLog.forEach(p => {
-        const log: LogEntry = {
-          id: Math.random().toString(36).substr(2, 9),
-          timestamp: Date.now(),
-          name: p.name,
-          kcal: p.item.kcal * p.quantity,
-          protein: p.item.protein * p.quantity,
-          carbs: p.item.carbs * p.quantity,
-          fat: p.item.fat * p.quantity,
-          quantity: p.quantity
-        };
-        addLogToDb(log);
-      });
-
+      updateLogsState(itemsToLog);
       const summary = itemsToLog.map(p => `${p.quantity} ${p.name}`).join(' and ');
       addMessage(`Manually logged ${summary}.`, 'bot');
       setSelectedItems({});
@@ -1068,6 +1245,42 @@ export default function App() {
 
   return (
     <div className="flex flex-col h-screen bg-slate-50 font-sans text-slate-900 max-w-md mx-auto shadow-2xl overflow-hidden relative">
+      <AnimatePresence>
+        {confirmModal.show && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.9 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.9 }}
+              className="bg-white rounded-3xl p-6 w-full max-w-xs shadow-2xl"
+            >
+              <div className={`w-12 h-12 rounded-2xl flex items-center justify-center mb-4 ${confirmModal.type === 'danger' ? 'bg-rose-100 text-rose-600' : 'bg-amber-100 text-amber-600'}`}>
+                <Info size={24} />
+              </div>
+              <h3 className="text-lg font-bold text-slate-900 mb-2">{confirmModal.title}</h3>
+              <p className="text-sm text-slate-600 mb-6">{confirmModal.message}</p>
+              <div className="flex gap-3">
+                <button
+                  onClick={() => setConfirmModal(prev => ({ ...prev, show: false }))}
+                  className="flex-1 py-3 rounded-xl font-bold text-slate-500 bg-slate-100 hover:bg-slate-200 transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={() => {
+                    confirmModal.onConfirm();
+                    setConfirmModal(prev => ({ ...prev, show: false }));
+                  }}
+                  className={`flex-1 py-3 rounded-xl font-bold text-white shadow-lg transition-all active:scale-95 ${confirmModal.type === 'danger' ? 'bg-rose-500 shadow-rose-200' : 'bg-orange-500 shadow-orange-200'}`}
+                >
+                  Confirm
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
       <AnimatePresence>
         {showSetup && (
           <motion.div
@@ -1204,47 +1417,41 @@ export default function App() {
       {/* Header */}
       <header className="bg-white border-b border-slate-200 p-4 flex items-center justify-between sticky top-0 z-20">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 bg-orange-500 rounded-full flex items-center justify-center text-white shadow-lg shadow-orange-200">
+          <div className="w-10 h-10 bg-orange-500 rounded-2xl flex items-center justify-center text-white shadow-lg shadow-orange-200">
             <Flame size={24} fill="currentColor" />
           </div>
           <div>
             <h1 className="font-bold text-lg leading-tight">IndiFuel Pro</h1>
             {user && (
-              <div className="flex items-center gap-2 text-xs font-medium">
-                <span className={liveDeficit >= 0 ? "text-emerald-600" : "text-rose-600"}>
-                  {Math.abs(Math.round(liveDeficit))} kcal {liveDeficit >= 0 ? 'Deficit' : 'Surplus'}
+              <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider">
+                <span className="text-orange-600 bg-orange-50 px-1.5 rounded">Lvl {user.level}</span>
+                <span className="text-blue-600 bg-blue-50 px-1.5 rounded">{user.points} pts</span>
+                <span className="text-rose-600 bg-rose-50 px-1.5 rounded flex items-center gap-0.5">
+                  <Flame size={10} fill="currentColor" /> {user.streak}
                 </span>
               </div>
             )}
           </div>
         </div>
-        <div className="flex gap-2">
-          {firebaseUser ? (
-            <button 
-              onClick={handleSignOut}
-              className="p-2 rounded-xl transition-colors hover:bg-slate-100 text-slate-500"
-              title="Sign Out"
-            >
-              <LogOut size={20} />
-            </button>
-          ) : (
-            <button 
-              onClick={handleSignIn}
-              className="p-2 rounded-xl transition-colors hover:bg-slate-100 text-slate-500"
-              title="Sign In"
-            >
-              <LogIn size={20} />
-            </button>
-          )}
+        <div className="flex gap-1.5">
+          <button 
+            onClick={() => setView(view === 'fasting' ? 'chat' : 'fasting')}
+            className={`p-2 rounded-xl transition-colors ${view === 'fasting' ? 'bg-indigo-100 text-indigo-600' : 'hover:bg-slate-100 text-slate-500'}`}
+            title="Fasting"
+          >
+            <Clock size={20} />
+          </button>
           <button 
             onClick={() => setView(view === 'dashboard' ? 'chat' : 'dashboard')}
             className={`p-2 rounded-xl transition-colors ${view === 'dashboard' ? 'bg-orange-100 text-orange-600' : 'hover:bg-slate-100 text-slate-500'}`}
+            title="Analytics"
           >
             <BarChart2 size={20} />
           </button>
           <button 
             onClick={() => setView(view === 'settings' ? 'chat' : 'settings')}
             className={`p-2 rounded-xl transition-colors ${view === 'settings' ? 'bg-slate-200 text-slate-900' : 'hover:bg-slate-100 text-slate-500'}`}
+            title="Settings"
           >
             <Settings size={20} />
           </button>
@@ -1597,6 +1804,125 @@ export default function App() {
                   </div>
                 </div>
               </div>
+
+              {/* Recent Logs Section */}
+              <div className="space-y-4">
+                <h3 className="font-bold text-slate-700 flex items-center gap-2">
+                  <Clock size={18} className="text-slate-400" />
+                  Recent Logs (Today)
+                </h3>
+                
+                <div className="space-y-3">
+                  {(() => {
+                    const todayLogs = logs.filter(log => new Date(log.timestamp).setHours(0, 0, 0, 0) === new Date().setHours(0, 0, 0, 0));
+                    return todayLogs.length > 0 ? (
+                      todayLogs.map((log, index) => (
+                        <div key={log.id} className="flex items-center justify-between p-4 bg-slate-50 rounded-2xl border border-slate-100">
+                          <div className="flex items-center gap-3">
+                            <div className="w-10 h-10 bg-white rounded-xl flex items-center justify-center shadow-sm text-orange-500">
+                              <Utensils size={20} />
+                            </div>
+                            <div>
+                              <div className="text-sm font-bold text-slate-800 capitalize">{log.name}</div>
+                              <div className="text-xs text-slate-500">
+                                {log.quantity} unit{log.quantity > 1 ? 's' : ''} • {new Date(log.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                              </div>
+                              {index < todayLogs.length - 1 && (
+                                <div className="text-[10px] text-blue-500 font-bold mt-1 flex items-center gap-1">
+                                  <Clock size={10} />
+                                  Digestive Gap: {Math.floor((todayLogs[index].timestamp - todayLogs[index + 1].timestamp) / (1000 * 60))} mins
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <div className="text-sm font-black text-slate-800">{Math.round(log.kcal)} kcal</div>
+                            <div className="text-[10px] text-slate-400">P: {Math.round(log.protein)}g • C: {Math.round(log.carbs)}g • F: {Math.round(log.fat)}g</div>
+                          </div>
+                        </div>
+                      ))
+                    ) : (
+                      <div className="text-center py-8 bg-slate-50 rounded-3xl border border-dashed border-slate-200">
+                        <div className="text-slate-400 mb-2"><Utensils size={24} className="mx-auto opacity-50" /></div>
+                        <p className="text-sm text-slate-500">No food logged today yet.</p>
+                      </div>
+                    );
+                  })()}
+                </div>
+              </div>
+            </motion.div>
+          )}
+
+          {view === 'fasting' && (
+            <motion.div 
+              key="fasting"
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -20 }}
+              className="flex-1 overflow-y-auto p-6 space-y-8 bg-white"
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="text-xl font-bold">Intermittent Fasting</h2>
+                <button onClick={() => setView('chat')} className="text-orange-500 text-sm font-semibold">Back to Chat</button>
+              </div>
+
+              <div className="bg-indigo-50 rounded-3xl p-8 border border-indigo-100 text-center space-y-6">
+                <div className="w-20 h-20 bg-indigo-600 rounded-3xl flex items-center justify-center mx-auto shadow-xl shadow-indigo-200 text-white">
+                  <Clock size={40} />
+                </div>
+                
+                <div className="space-y-2">
+                  <h3 className="text-2xl font-black text-indigo-900">
+                    {user.isFasting ? formatFastingTime(fastingTime) : "00:00:00"}
+                  </h3>
+                  <p className="text-sm text-indigo-600 font-medium">
+                    {user.isFasting ? "Currently Fasting" : "Ready to start your fast?"}
+                  </p>
+                </div>
+
+                <button 
+                  onClick={user.isFasting ? endFast : startFast}
+                  className={`w-full py-4 rounded-2xl font-bold text-white shadow-xl transition-all active:scale-95 ${
+                    user.isFasting ? 'bg-rose-500 shadow-rose-200' : 'bg-indigo-600 shadow-indigo-200'
+                  }`}
+                >
+                  {user.isFasting ? "End Fast & Log" : "Start Fasting Now"}
+                </button>
+              </div>
+
+              <div className="space-y-4">
+                <h3 className="font-bold text-slate-700 flex items-center gap-2">
+                  <RotateCcw size={18} className="text-indigo-500" />
+                  Fasting History
+                </h3>
+                
+                <div className="space-y-3">
+                  {fastingLogs.length > 0 ? (
+                    fastingLogs.map(log => (
+                      <div key={log.id} className="flex items-center justify-between p-4 bg-slate-50 rounded-2xl border border-slate-100">
+                        <div className="flex items-center gap-3">
+                          <div className="w-10 h-10 bg-white rounded-xl flex items-center justify-center shadow-sm text-indigo-500">
+                            <Clock size={20} />
+                          </div>
+                          <div>
+                            <div className="text-sm font-bold text-slate-800">{(log.duration / 60).toFixed(1)}h Fast</div>
+                            <div className="text-xs text-slate-500">
+                              {new Date(log.startTime).toLocaleDateString()} • {new Date(log.startTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <div className="text-sm font-black text-indigo-600">+{Math.floor(log.duration / 60) * 10} pts</div>
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="text-center py-8 bg-slate-50 rounded-3xl border border-dashed border-slate-200">
+                      <p className="text-sm text-slate-500">No fasting sessions logged yet.</p>
+                    </div>
+                  )}
+                </div>
+              </div>
             </motion.div>
           )}
 
@@ -1774,14 +2100,26 @@ export default function App() {
                   Sync History to File
                 </button>
                 <button 
-                  onClick={resetDay}
+                  onClick={() => setConfirmModal({
+                    show: true,
+                    title: 'Reset Today\'s Logs',
+                    message: 'Are you sure you want to clear all logs for today? This action cannot be undone.',
+                    onConfirm: resetDay,
+                    type: 'warning'
+                  })}
                   className="w-full flex items-center gap-3 p-4 bg-white border border-slate-200 rounded-2xl hover:bg-slate-50 transition-colors text-slate-700 font-medium"
                 >
                   <RotateCcw size={20} className="text-blue-500" />
                   Reset Today's Logs
                 </button>
                 <button 
-                  onClick={clearDatabase}
+                  onClick={() => setConfirmModal({
+                    show: true,
+                    title: 'Clear All Data',
+                    message: 'Are you sure you want to permanently delete all your data and settings? This action is irreversible.',
+                    onConfirm: clearDatabase,
+                    type: 'danger'
+                  })}
                   className="w-full flex items-center gap-3 p-4 bg-white border border-slate-200 rounded-2xl hover:bg-rose-50 hover:border-rose-200 transition-colors text-rose-600 font-medium"
                 >
                   <Trash2 size={20} />

@@ -2,18 +2,24 @@
   "entities": {
     "UserData": {
       "title": "User Data",
-      "description": "Stores user profile and TDEE information.",
+      "description": "Stores user profile, TDEE, and gamification information.",
       "type": "object",
       "properties": {
         "name": { "type": "string", "description": "User's name" },
         "age": { "type": "number", "description": "User's age" },
         "gender": { "type": "string", "description": "User's gender" },
-        "activity": { "type": "string", "description": "User's activity level" },
+        "activityLevel": { "type": "string", "description": "User's activity level" },
         "height": { "type": "number", "description": "User's height in cm" },
         "weight": { "type": "number", "description": "User's weight in kg" },
-        "tdee": { "type": "number", "description": "User's calculated TDEE" }
+        "tdee": { "type": "number", "description": "User's calculated TDEE" },
+        "points": { "type": "number", "description": "User's total points" },
+        "level": { "type": "number", "description": "User's current level" },
+        "streak": { "type": "number", "description": "User's daily logging streak" },
+        "lastLogDate": { "type": "string", "description": "Last date user logged food (YYYY-MM-DD)" },
+        "isFasting": { "type": "boolean", "description": "Whether user is currently fasting" },
+        "fastingStart": { "type": "number", "description": "Unix timestamp of fast start" }
       },
-      "required": ["name", "age", "gender", "activity", "height", "weight", "tdee"]
+      "required": ["name", "age", "gender", "activityLevel", "height", "weight", "tdee", "points", "level", "streak"]
     },
     "LogEntry": {
       "title": "Log Entry",
@@ -41,6 +47,18 @@
         "amount": { "type": "number", "description": "Amount in ml" }
       },
       "required": ["id", "timestamp", "amount"]
+    },
+    "FastingLog": {
+      "title": "Fasting Log",
+      "description": "A single completed fasting session.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique ID" },
+        "startTime": { "type": "number", "description": "Unix timestamp of fast start" },
+        "endTime": { "type": "number", "description": "Unix timestamp of fast end" },
+        "duration": { "type": "number", "description": "Duration in minutes" }
+      },
+      "required": ["id", "startTime", "endTime", "duration"]
     }
   },
   "firestore": {
@@ -55,6 +73,10 @@
     "/users/{userId}/waterLogs/{waterLogId}": {
       "schema": "WaterLog",
       "description": "Collection of water logs for a user."
+    },
+    "/users/{userId}/fastingLogs/{fastingLogId}": {
+      "schema": "FastingLog",
+      "description": "Collection of fasting logs for a user."
     }
   }
 }
